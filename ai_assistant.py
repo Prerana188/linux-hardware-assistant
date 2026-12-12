@@ -1,6 +1,7 @@
 
 import json
 import ollama
+import time
 
 from hardware_tools import execute_system_tool
 
@@ -221,6 +222,41 @@ ALLOWED_TOOL_NAMES = {
 }
 
 
+def select_hardware_tool(question):
+    q = question.lower()
+
+    if any(word in q for word in [
+        "gpu", "graphics card", "graphics device",
+        "video card", "display adapter"
+    ]):
+        return "get_gpu_info"
+
+    if any(word in q for word in [
+        "storage", "disk", "drive", "ssd", "hdd",
+        "partition", "block device"
+    ]):
+        return "get_block_devices"
+
+    if any(word in q for word in [
+        "ram", "memory usage", "available memory",
+        "free memory", "total memory"
+    ]):
+        return "get_memory_summary"
+
+    if any(word in q for word in [
+        "memory slot", "memory manufacturer",
+        "memory module", "dmi memory"
+    ]):
+        return "get_dmi_memory"
+
+    if any(word in q for word in [
+        "cpu", "processor", "physical core",
+        "logical processor", "threads per core"
+    ]):
+        return "get_cpu_info"
+
+    return None
+
 def main():
     print("\n===== LINUX HARDWARE AI ASSISTANT =====")
     print("Ask questions about your laptop.")
@@ -342,17 +378,32 @@ def main():
         try:
             # Let Ollama decide whether a hardware tool is needed.
 
+            # Select the hardware tool using Python keyword routing.
+            selected_tool = select_hardware_tool(question)
 
-            response = ollama.chat(
-                model=MODEL,
-                messages=messages,
-                tools=TOOLS,
-                options={"num_predict": 200}
-            )
+            if selected_tool:
+                print(f"\n[Fast routing: {selected_tool}]")
 
-            messages.append(response.message)
+                tool_calls = [
+                    type("ToolCall", (), {
+                        "function": type("Function", (), {
+                            "name": selected_tool
+                        })()
+                    })()
+                ]
+            else:
+                print("\n[Using AI tool selection]")
 
-            tool_calls = response.message.tool_calls or []
+                response = ollama.chat(
+                    model=MODEL,
+                    messages=messages,
+                    tools=TOOLS,
+                    options={"num_predict": 100}
+                )
+
+                messages.append(response.message)
+                tool_calls = response.message.tool_calls or []
+
 
             # Execute the requested approved tools.
 
@@ -390,44 +441,52 @@ def main():
                     "content": json.dumps(tool_result)
                 })
 
-            # Ask Ollama for its final answer after all tool results are added.
 
-            # Ask Ollama for its final answer using collected hardware data.
+
+            # Generate the final answer after collecting hardware data.
             if tool_calls:
-                response = ollama.chat(
-                    model=MODEL,
-                    messages=messages,
-                    options={"num_predict": 200}
-                )
-
                 hardware_context = json.dumps(LATEST_HARDWARE_DATA)
 
+                final_messages = [
+                    {
+                         "role": "system",
+                         "content": (
+                             "You are a Linux hardware assistant. "
+                             "Answer the user's question using only the "
+                             "provided hardware data. "
+                             "Never invent hardware specifications. "
+                             "Mention WSL limitations when relevant. "
+                             "Give a concise, clear answer."
+                         )
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Question: {question}\n"
+                            f"Latest hardware data: {hardware_context}"
+                        )
+                    }
+                ]
+
+                final_start_time = time.time()
+
                 response = ollama.chat(
                     model=MODEL,
-                    messages=messages + [{
-                        "role": "system",
-                        "content": (
-                            "Use the following latest hardware data as the "
-                            "only source of truth for hardware specifications. "
-                            "Never invent devices, capacities, or memory values. "
-                            "If a value is missing, say it is unavailable. "
-                            + hardware_context
-                        )
-                    }],
-                    options={"num_predict": 200}
+                    messages=final_messages,
+                    options={"num_predict": 80}
                 )
 
+                print(
+                    f"\n[Final answer generation time: "
+                    f"{time.time() - final_start_time:.2f} seconds]"
+                )
 
-            messages.append(response.message)
+                if not response.message.content:
+                    print("\nAssistant: I couldn't generate an answer. Please try again.")
+                    continue
 
-            if not response.message.content:
-                print("\nAssistant: I couldn't generate an answer. Please try again.")
-                continue
-
-            print("\nAssistant:", response.message.content)
-
-
-
+                messages.append(response.message)
+                print("\nAssistant:", response.message.content)
 
         except Exception as error:
             print("\nAssistant: Something went wrong.")
